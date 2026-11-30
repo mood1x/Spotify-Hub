@@ -1,0 +1,37 @@
+# Spotify Hub
+
+Spotify Hub is a native macOS menu-bar player that opens from a small floating waveform into a Liquid Glass panel. It supports Spotify Desktop and an experimental standalone player that can stream with Spotify Desktop quit.
+
+## Features
+
+- Track details, album artwork, playback controls, and Spotify volume with mute and restore.
+- An expandable library for pinned playlists and Liked Songs. Liked Songs appears in the playlist list, and track views load more rows as you scroll.
+- Playlist-level playback, track selection, and an **Open in Spotify** option for pins.
+- A draggable panel that remembers its position, plus keyboard navigation and an Escape shortcut.
+
+## Build and run
+
+Requires macOS 26 or later, Swift 6.2 or later, and a macOS 26+ SDK.
+
+From the repository root, run:
+
+```sh
+sh Scripts/bundle.sh
+open ".build/Spotify Hub.app"
+```
+
+The script builds and ad-hoc signs the Release app. Click the floating waveform to open the player, or use the waveform icon in the menu bar. For launch at login, move the built app to a permanent Applications folder and add it under **System Settings → General → Login Items & Extensions → Open at Login**.
+
+## Playback setup
+
+**Spotify Desktop.** Open Spotify, then choose **Connect Spotify Desktop** from the hub’s menu. Approve macOS Automation access if prompted. You can also try the interface with demo playback.
+
+**Standalone playback.** Choose **Standalone Playback (Experimental)** from the menu. In your Spotify Developer Dashboard app, enable **Web API** and **Web Playback SDK** and register `http://127.0.0.1:8765/callback` as a redirect URI. In the hub, choose **Authorize Spotify**, enter the developer app’s Client ID, and complete consent in your browser using your Premium account. The hub stores refresh credentials in Keychain. [Spotify Web Playback SDK setup](https://developer.spotify.com/documentation/web-playback-sdk/tutorials/getting-started)
+
+Choose **Pin Playlist** from the library or menu to save a Spotify playlist URL or URI. If Spotify consent predates Liked Songs support, authorize again to grant library access.
+
+## Current limitations
+
+Standalone playback was verified with Spotify Desktop quit. It remains opt-in. Spotify Development Mode limits which playlist track lists can be browsed. The hub offers playlist-level playback and **Open in Spotify** when a track list is unavailable. Liked Songs uses a queue of up to 50 loaded tracks from the selection. [Spotify playlist items documentation](https://developer.spotify.com/documentation/web-api/reference/get-playlists-items)
+
+See [the project handoff](CHATGPT_HANDOFF.md) for implementation notes, performance measurements, and remaining QA.
