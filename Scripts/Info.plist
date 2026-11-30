@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>local.spotifyhub.prototype</string>
+    <key>CFBundleName</key>
+    <string>Spotify Hub</string>
+    <key>CFBundleExecutable</key>
+    <string>SpotifyHub</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>26.0</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>Spotify Hub reads now-playing information and controls playback and volume in the Spotify desktop app when you connect.</string>
+    <key>LSUIElement</key>
+    <true/>
+</dict>
+</plist>
