@@ -30,6 +30,17 @@ The script builds and ad-hoc signs the Release app. Click the floating waveform 
 
 Choose **Pin Playlist** from the library or menu to save a Spotify playlist URL or URI. If Spotify consent predates Liked Songs support, authorize again to grant library access.
 
+## Memory savings
+
+In short Release-build samples on the same Mac, standalone playback used **79–81% less resident memory** than Spotify Desktop running alongside the hub.
+
+| Playback state | Standalone hub + WebKit helpers | Spotify Desktop + helpers + hub | Memory saved |
+| --- | ---: | ---: | ---: |
+| Playing, panel open | 139.4 MiB | 746.0 MiB | 606.6 MiB (81%) |
+| Paused, panel collapsed | 117.7 MiB | 573.7 MiB | 456.0 MiB (79%) |
+
+These are summed resident set size (RSS) snapshots. Shared memory pages can be counted more than once, and usage can vary by Mac and session.
+
 ## Current limitations
 
 Standalone playback was verified with Spotify Desktop quit. It remains opt-in. Spotify Development Mode limits which playlist track lists can be browsed. The hub offers playlist-level playback and **Open in Spotify** when a track list is unavailable. Liked Songs uses a queue of up to 50 loaded tracks from the selection. [Spotify playlist items documentation](https://developer.spotify.com/documentation/web-api/reference/get-playlists-items)
