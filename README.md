@@ -46,3 +46,17 @@ These are summed resident set size (RSS) snapshots. Shared memory pages can be c
 Standalone playback was verified with Spotify Desktop quit. It remains opt-in. Spotify Development Mode limits which playlist track lists can be browsed. The hub offers playlist-level playback and **Open in Spotify** when a track list is unavailable. Liked Songs uses a queue of up to 50 loaded tracks from the selection. [Spotify playlist items documentation](https://developer.spotify.com/documentation/web-api/reference/get-playlists-items)
 
 See [the project handoff](CHATGPT_HANDOFF.md) for implementation notes, performance measurements, and remaining QA.
+
+## Package a release
+
+`sh Scripts/release.sh --preview` builds a universal ZIP for Apple silicon and Intel Macs. The preview uses an ad-hoc signature and is intended for local packaging checks.
+
+For external distribution, install a **Developer ID Application** signing identity in Keychain and create a notarization profile with `xcrun notarytool store-credentials spotify-hub-notary`. Then run:
+
+```sh
+SPOTIFY_HUB_SIGNING_IDENTITY="Developer ID Application: Your Name (TEAMID)" \
+SPOTIFY_HUB_NOTARY_PROFILE=spotify-hub-notary \
+sh Scripts/release.sh
+```
+
+The script signs the app with Hardened Runtime, submits it to Apple, staples and validates the ticket, and writes the final ZIP to `.build/releases/`. Distribute the ZIP with the stapled app. Users unzip it, drag **Spotify Hub.app** to **Applications**, and launch it. Spotify account setup is described under [Playback setup](#playback-setup). [Apple notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
