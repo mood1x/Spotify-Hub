@@ -26,7 +26,7 @@ The script builds and ad-hoc signs the Release app. Click the floating waveform 
 
 **Spotify Desktop.** Open Spotify, then choose **Connect Spotify Desktop** from the hub’s menu. Approve macOS Automation access if prompted. You can also try the interface with demo playback.
 
-**Standalone playback.** Choose **Standalone Playback (Experimental)** from the menu. In your Spotify Developer Dashboard app, enable **Web API** and **Web Playback SDK** and register `http://127.0.0.1:8765/callback` as a redirect URI. In the hub, choose **Authorize Spotify**, enter the developer app’s Client ID, and complete consent in your browser using your Premium account. The hub stores refresh credentials in Keychain. [Spotify Web Playback SDK setup](https://developer.spotify.com/documentation/web-playback-sdk/tutorials/getting-started)
+**Standalone playback.** Follow the [standalone setup guide](README_STANDALONE.md) to configure your Spotify developer app, authorize the hub, and test playback with Spotify Desktop quit.
 
 Choose **Pin Playlist** from the library or menu to save a Spotify playlist URL or URI. If Spotify consent predates Liked Songs support, authorize again to grant library access.
 
