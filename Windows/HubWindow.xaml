@@ -1,0 +1,73 @@
+<Window x:Class="SpotifyHub.Windows.HubWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Spotify Hub" Width="48" Height="48"
+        WindowStyle="None" ResizeMode="NoResize" AllowsTransparency="True"
+        Background="Transparent" Topmost="True" ShowInTaskbar="False"
+        WindowStartupLocation="Manual" KeyDown="OnKeyDown">
+    <Border x:Name="Surface" Background="{DynamicResource {x:Static SystemColors.WindowBrushKey}}"
+            TextElement.Foreground="{DynamicResource {x:Static SystemColors.WindowTextBrushKey}}"
+            BorderBrush="{DynamicResource {x:Static SystemColors.ActiveBorderBrushKey}}"
+            BorderThickness="1" CornerRadius="24">
+        <Grid>
+            <Button x:Name="Waveform" AutomationProperties.Name="Open Spotify Hub"
+                    Background="Transparent" BorderThickness="0" Click="OpenPlayer">
+                <Button.Template>
+                    <ControlTemplate TargetType="Button">
+                        <Border Background="Transparent" CornerRadius="24">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                    </ControlTemplate>
+                </Button.Template>
+                <Canvas Width="23" Height="22">
+                    <Path Stroke="{DynamicResource {x:Static SystemColors.WindowTextBrushKey}}"
+                          StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                          Data="M2.3,7.92 V14.08 M6.9,3.74 V18.26 M11.5,0.66 V21.34 M16.1,4.95 V17.05 M20.7,7.48 V14.52" />
+                </Canvas>
+            </Button>
+            <Grid x:Name="Player" Visibility="Collapsed" Margin="15">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="20" />
+                    <RowDefinition Height="56" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="32" />
+                    <RowDefinition Height="26" />
+                </Grid.RowDefinitions>
+                <TextBlock Text="Spotify Hub" FontWeight="SemiBold" Cursor="SizeAll"
+                           MouseLeftButtonDown="DragPlayer" />
+                <Grid Grid.Row="1">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="56" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Border x:Name="Artwork" CornerRadius="10">
+                        <TextBlock Text="♪" FontSize="25" Foreground="White"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center">
+                        <TextBlock x:Name="TrackTitle" FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                        <TextBlock x:Name="Artist" Margin="0,4,0,0" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                </Grid>
+                <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Center">
+                    <StackPanel.Resources>
+                        <Style TargetType="Button">
+                            <Setter Property="MinWidth" Value="42" />
+                            <Setter Property="Margin" Value="4,0" />
+                            <Setter Property="FontSize" Value="16" />
+                        </Style>
+                    </StackPanel.Resources>
+                    <Button Content="⏮" AutomationProperties.Name="Previous track" Click="PreviousTrack" />
+                    <Button x:Name="PlayPause" Click="TogglePlayback" />
+                    <Button Content="⏭" AutomationProperties.Name="Next track" Click="NextTrack" />
+                </StackPanel>
+                <DockPanel Grid.Row="4" Margin="0,4,0,0">
+                    <Button x:Name="Mute" DockPanel.Dock="Left" Width="32" Margin="0,0,8,0" Click="ToggleMute" />
+                    <Slider x:Name="Volume" Minimum="0" Maximum="100" Value="65"
+                            TickFrequency="1" IsSnapToTickEnabled="True"
+                            AutomationProperties.Name="Volume" VerticalAlignment="Center" />
+                </DockPanel>
+            </Grid>
+        </Grid>
+    </Border>
+</Window>

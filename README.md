@@ -60,3 +60,15 @@ sh Scripts/release.sh
 ```
 
 The script signs the app with Hardened Runtime, submits it to Apple, staples and validates the ticket, and writes the final ZIP to `.build/releases/`. Distribute the ZIP with the stapled app. Users unzip it, drag **Spotify Hub.app** to **Applications**, and launch it. Spotify account setup is described under [Playback setup](#playback-setup). [Apple notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
+
+## Windows 11 port
+
+The `windows-11-port` branch contains an initial Windows desktop app. On Windows 11 with the .NET 8 SDK installed, run this from the repository root:
+
+```powershell
+dotnet run --project Windows/SpotifyHub.Windows.csproj
+```
+
+Click the floating waveform or select **Open Player** from the notification area. The initial shell supports demo track navigation, play/pause, volume, mute and restore, dragging from the player title, and Escape to collapse. It uses the macOS hub's resting and expanded dimensions as a starting point.
+
+Remaining parity work includes Spotify Desktop and standalone playback, Spotify authorization and diagnostics, the full demo and Spotify libraries, artwork, playlist pinning, position persistence across launches, the glass surface and animations, and Windows packaging. Windows builds and runtime behavior still need verification on Windows 11.
