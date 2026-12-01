@@ -82,6 +82,7 @@ struct LibraryPage {
 
 enum LibraryFailure: LocalizedError {
     case consent, expired, denied, unavailablePlaylist, limited(Int?), invalidPage, http(Int)
+    case gateway(Int)
 
     var needsAuthorization: Bool {
         switch self {
@@ -99,6 +100,7 @@ enum LibraryFailure: LocalizedError {
         case .limited(let seconds): seconds.map { "Spotify rate limited this request. Retry in \($0)s." } ?? "Spotify rate limited this request. Try again later."
         case .invalidPage: "Spotify returned an invalid library page. Refresh the list."
         case .http(let status): "Spotify could not load this collection (HTTP \(status))."
+        case .gateway(let status): "Spotify did not return the next page (HTTP \(status)). Retry Tracks to continue."
         }
     }
 }

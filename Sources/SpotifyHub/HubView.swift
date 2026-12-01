@@ -1,6 +1,8 @@
+import AppKit
 import SwiftUI
 
 struct HubView: View {
+    @FocusState private var searchFocused: Bool
     let model: HubModel
     let open: () -> Void
     let togglePicker: () -> Void
@@ -92,8 +94,8 @@ struct HubView: View {
                 .frame(height: 56)
                 Spacer(minLength: 0)
                 playbackButtons
-                volumeSlider.disabled(!model.canControl)
             }
+            scrubbers
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
@@ -214,6 +216,8 @@ struct HubView: View {
 
     private func trackBrowser(_ collection: LibraryCollection) -> some View {
         let currentPosition = model.currentLibraryPosition
+        let rows = model.visibleLibraryRows
+        let prefetchPosition = model.libraryRows.suffix(5).first?.id
         return VStack(spacing: 4) {
             HStack(spacing: 6) {
                 Button { model.refreshCollection() } label: { Image(systemName: "arrow.clockwise") }
@@ -229,6 +233,30 @@ struct HubView: View {
                 }
             }
             .font(.caption)
+            HStack(spacing: 6) {
+                TextField("Search tracks", text: Binding(
+                    get: { model.libraryQuery },
+                    set: { model.libraryQuery = $0 }
+                ))
+                .focused($searchFocused)
+                .onChange(of: model.librarySearchFocusRequest) { searchFocused = true }
+                if !model.libraryQuery.isEmpty {
+                    Button { model.libraryQuery = ""; searchFocused = true } label: {
+                        Image(systemName: "xmark.circle.fill")
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear search")
+                }
+            }
+            if model.searchingLibrary, model.nextLibraryOffset != nil {
+                HStack(spacing: 6) {
+                    if model.libraryLoading { ProgressView().controlSize(.small) }
+                    Text(model.libraryError == nil ? "Searching collection…" : "Search incomplete")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
             if let status = model.status, model.libraryError == nil {
                 Text(status).font(.caption).lineLimit(2).help(status)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -243,13 +271,12 @@ struct HubView: View {
                             }
                             .font(.caption)
                         }
-                        if model.libraryRows.isEmpty, !model.libraryLoading, model.libraryError == nil {
-                            Text("No tracks in this collection.").font(.caption)
+                        if rows.isEmpty, model.nextLibraryOffset == nil, !model.libraryLoading, model.libraryError == nil {
+                            Text(model.searchingLibrary ? "No matches" : "No tracks in this collection.").font(.caption)
                         }
-                        ForEach(model.libraryRows.indices, id: \.self) { index in
-                            let row = model.libraryRows[index]
+                        ForEach(rows) { row in
                             let current = row.id == currentPosition
-                            Button { model.playLibraryTrack(at: index) } label: {
+                            Button { model.playLibraryTrack(at: row.id) } label: {
                                 HStack(spacing: 6) {
                                     if current { Image(systemName: "speaker.wave.2.fill") }
                                     VStack(alignment: .leading, spacing: 0) {
@@ -268,50 +295,129 @@ struct HubView: View {
                             .buttonStyle(.plain)
                             .disabled(row.uri == nil || !model.canControl)
                             .accessibilityLabel("\(row.title), \(row.artist)\(current ? ", Current track" : "")")
-                            .overlay { keyboardOutline(index) }
-                            .id(index)
+                            .overlay { keyboardOutline(row.id) }
+                            .id(row.id)
                             .onAppear {
-                                if index >= model.libraryRows.count - 5, model.libraryError == nil {
+                                if !model.searchingLibrary, let prefetchPosition,
+                                   row.id >= prefetchPosition, model.libraryError == nil {
                                     model.loadMoreTracks()
                                 }
                             }
                         }
-                        if model.libraryLoading {
+                        if !model.searchingLibrary, model.libraryLoading {
                             ProgressView().controlSize(.small).accessibilityLabel("Loading tracks")
-                        } else if model.nextLibraryOffset != nil, model.libraryError == nil {
+                        } else if !model.searchingLibrary, model.nextLibraryOffset != nil, model.libraryError == nil {
                             Button("Load More Tracks") { model.loadMoreTracks() }.font(.caption)
                         }
                     }
                 }
-                .onChange(of: model.keyboardSelection) { _, index in
-                    if let index, model.libraryRows.indices.contains(index) { reader.scrollTo(index) }
+                .onChange(of: model.keyboardSelection) { _, position in
+                    if let position { reader.scrollTo(position) }
+                }
+                .onChange(of: model.libraryQuery) {
+                    if let first = rows.first { reader.scrollTo(first.id, anchor: .top) }
                 }
             }
         }
     }
 
-    private var volumeSlider: some View {
-        let volume = Binding(
-            get: { Double(model.playback.volume) },
-            set: { model.send(.setVolume(Int($0))) }
-        )
-
-        return HStack(spacing: 10) {
-            Slider(value: volume, in: 0...100, step: 1, onEditingChanged: volumeEditingChanged) {
-                Text("Playback volume")
+    private var scrubbers: some View {
+        let playback = model.playback
+        let timeline = playback.timeline
+        let target = model.canControl && model.expanded && model.visible ? timeline?.target : nil
+        return HStack(alignment: .top, spacing: 14) {
+            TimelineView(.animation(minimumInterval: 0.25, paused: !playback.playing || !model.expanded || !model.visible || timeline == nil)) { _ in
+                let duration = timeline?.duration ?? 0
+                let position = if let scrub = model.scrub, let target, scrub.target == target { scrub.position } else { playback.position }
+                VStack(spacing: 0) {
+                    PlaybackSlider(
+                        label: "Playback progress",
+                        value: position,
+                        maximum: max(duration, 1),
+                        enabled: target != nil,
+                        description: timeline == nil ? "Unavailable" : "\(time(position)) elapsed, \(time(duration - position)) remaining",
+                        begin: {
+                            model.scrub = (target, position)
+                            volumeEditingChanged(true)
+                        },
+                        change: { value in
+                            if model.scrub?.target == target { model.scrub?.position = value }
+                        },
+                        end: { value in
+                            defer {
+                                model.scrub = nil
+                                volumeEditingChanged(false)
+                            }
+                            if let target, model.scrub?.target == target { model.send(.seek(value, target)) }
+                        },
+                        adjust: { value in
+                            if let target { model.send(.seek(value, target)) }
+                        }
+                    )
+                    .frame(height: 14)
+                    HStack {
+                        Text(timeline == nil ? "–:––" : time(position))
+                        Spacer()
+                        Text(timeline == nil ? "–:––" : "−\(time(duration - position))")
+                    }
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                }
+                .overlay { keyboardOutline(model.picker ? -2 : model.playerCommands.count) }
             }
-            .labelsHidden()
-            .accessibilityValue("\(model.playback.volume)%")
+            volumeSlider
+                .frame(width: 66)
+        }
+        .onChange(of: target) {
+            if model.scrub != nil {
+                model.scrub?.target = nil
+                volumeEditingChanged(false)
+            }
+        }
+        .onChange(of: model.picker) {
+            model.scrub = nil
+            volumeEditingChanged(false)
+        }
+        .onDisappear {
+            model.scrub = nil
+            volumeEditingChanged(false)
+        }
+    }
+
+    private func time(_ seconds: Double) -> String {
+        let whole = Int(max(0, seconds).rounded(.down))
+        return "\(whole / 60):\(String(format: "%02d", whole % 60))"
+    }
+
+    private var volumeSlider: some View {
+        let updateVolume: (Double) -> Void = { value in
+            let level = Int(value.rounded())
+            if level != model.playback.volume { model.send(.setVolume(level)) }
+        }
+
+        return VStack(spacing: 0) {
+            PlaybackSlider(
+                label: "Playback volume",
+                value: Double(model.playback.volume),
+                maximum: 100,
+                enabled: model.canControl,
+                description: "\(model.playback.volume)%",
+                begin: { volumeEditingChanged(true) },
+                change: updateVolume,
+                end: { value in
+                    updateVolume(value)
+                    volumeEditingChanged(false)
+                },
+                adjust: updateVolume
+            )
+            .frame(height: 14)
 
             Text("\(model.playback.volume)%")
-                .font(.caption.monospacedDigit())
+                .font(.caption2.monospacedDigit())
                 .foregroundStyle(.secondary)
-                .frame(width: 36, alignment: .trailing)
                 .accessibilityHidden(true)
         }
-        .padding(.horizontal, 4)
-        .frame(height: 24)
-        .overlay { keyboardOutline(model.playerCommands.count) }
+        .overlay { keyboardOutline(model.picker ? -2 : model.playerCommands.count + 1) }
     }
 
     @ViewBuilder
@@ -346,5 +452,60 @@ struct WaveMark: Shape {
             path.addLine(to: CGPoint(x: x, y: rect.midY + half))
         }
         return path
+    }
+}
+
+
+private struct PlaybackSlider: NSViewRepresentable {
+    let label: String
+    let value: Double
+    let maximum: Double
+    let enabled: Bool
+    let description: String
+    let begin: () -> Void
+    let change: (Double) -> Void
+    let end: (Double) -> Void
+    let adjust: (Double) -> Void
+
+    func makeNSView(context: Context) -> PlaybackSliderControl {
+        let slider = PlaybackSliderControl()
+        slider.controlSize = .mini
+        slider.isContinuous = true
+        slider.target = slider
+        slider.action = #selector(PlaybackSliderControl.changed)
+        slider.setAccessibilityLabel(label)
+        return slider
+    }
+
+    func updateNSView(_ slider: PlaybackSliderControl, context: Context) {
+        slider.handlers = self
+        slider.isEnabled = enabled
+        if !slider.trackingPointer {
+            slider.maxValue = maximum
+            slider.doubleValue = value
+        }
+        slider.setAccessibilityValueDescription(description)
+    }
+}
+
+private final class PlaybackSliderControl: NSSlider {
+    var handlers: PlaybackSlider?
+    private(set) var trackingPointer = false
+
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled, let handlers else { return }
+        trackingPointer = true
+        handlers.begin()
+        super.mouseDown(with: event)
+        trackingPointer = false
+        handlers.end(doubleValue)
+    }
+
+    @objc func changed() {
+        if trackingPointer {
+            handlers?.change(doubleValue)
+        } else {
+            handlers?.adjust(doubleValue)
+        }
     }
 }

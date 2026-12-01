@@ -71,7 +71,7 @@ enum SpotifyPlayerPage {
             show("activated", "Audio enabled. Return to the hub and start playback.");
         } catch (_) { show("autoplay_failed", "WKWebView could not activate Spotify audio."); }
     });
-    window.hubAction = async (action, value) => {
+    window.hubAction = async (action, value, expectedTrack) => {
         switch (action) {
             case "activate": await player.activateElement(); break;
             case "pause": await player.pause(); break;
@@ -79,6 +79,13 @@ enum SpotifyPlayerPage {
             case "next": await player.nextTrack(); break;
             case "previous": await player.previousTrack(); break;
             case "volume": await player.setVolume(value); break;
+            case "seek": {
+                const state = await player.getCurrentState();
+                if (state?.track_window?.current_track?.uri !== expectedTrack ||
+                    state?.disallows?.seeking === true || !(state.duration > 0)) return false;
+                await player.seek(Math.min(state.duration - 1, Math.max(0, value)));
+                return true;
+            }
         }
     };
     window.hubSnapshot = async () => {
@@ -86,6 +93,9 @@ enum SpotifyPlayerPage {
         const track = state?.track_window?.current_track;
         return {
             playing: state ? !state.paused : false,
+            position: state?.position ?? null,
+            duration: state?.duration ?? null,
+            canSeek: !!state && state.disallows?.seeking !== true && track?.type !== "ad",
             context: state?.context?.uri || "",
             uri: track?.uri || "",
             title: track?.name || "",

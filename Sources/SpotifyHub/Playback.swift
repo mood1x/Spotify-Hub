@@ -22,6 +22,18 @@ struct Track: Sendable {
     }
 }
 
+struct SeekTarget: Equatable, Sendable {
+    let device: String
+    let track: String
+}
+
+struct PlaybackProgress: Sendable {
+    var position: Double
+    let duration: Double
+    let target: SeekTarget?
+    var sampledAt = ContinuousClock.now
+}
+
 struct PlaybackState: Sendable {
     var playlist = 0
     var track = 0
@@ -31,19 +43,47 @@ struct PlaybackState: Sendable {
 
     var liveTrack: Track?
     var live = false
+    var progress: PlaybackProgress? = PlaybackState.demoProgress(playlist: 0, track: 0)
 
     var current: Track? { live ? liveTrack : MockLibrary.playlists[playlist].tracks[track] }
+    var timeline: PlaybackProgress? { current == nil ? nil : progress }
+
+    var position: Double {
+        guard let timeline else { return 0 }
+        let elapsed = timeline.sampledAt.duration(to: .now).components
+        let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+        return min(timeline.duration, max(0, timeline.position + (playing ? seconds : 0)))
+    }
+
+    mutating func anchor(at position: Double) {
+        guard let progress else { return }
+        self.progress?.position = min(progress.duration, max(0, position))
+        self.progress?.sampledAt = .now
+    }
+
+    static func demoProgress(playlist: Int, track: Int) -> PlaybackProgress {
+        .init(position: 0, duration: 180, target: SeekTarget(device: "demo", track: "\(playlist):\(track)"))
+    }
 }
 
 enum PlaybackCommand: Sendable {
     case previous, next, setPlaying(Bool), toggleMute, setVolume(Int), playlist(Int), playPlaylist(String), playPlaylistTrack(String, Int, String), playTracks([String])
+    case seek(Double, SeekTarget)
 
     func apply(to state: inout PlaybackState) {
         let count = MockLibrary.playlists[state.playlist].tracks.count
         switch self {
-        case .previous: if !state.live { state.track = (state.track + count - 1) % count }
-        case .next: if !state.live { state.track = (state.track + 1) % count }
-        case .setPlaying(let playing): state.playing = playing
+        case .previous, .next:
+            if !state.live {
+                let step = if case .previous = self { -1 } else { 1 }
+                state.track = (state.track + count + step) % count
+                state.progress = PlaybackState.demoProgress(playlist: state.playlist, track: state.track)
+            }
+        case .setPlaying(let playing):
+            state.anchor(at: state.position)
+            state.playing = playing
+        case .seek(let position, let target):
+            if state.timeline?.target == target { state.anchor(at: position) }
         case .toggleMute:
             if state.volume > 0 {
                 state.lastAudibleVolume = state.volume
@@ -56,10 +96,12 @@ enum PlaybackCommand: Sendable {
             if state.volume > 0 { state.lastAudibleVolume = state.volume }
         case .playPlaylist, .playPlaylistTrack, .playTracks:
             state.playing = true
+            state.progress = nil
         case .playlist(let index):
             state.playlist = index
             state.track = 0
             state.playing = true
+            state.progress = PlaybackState.demoProgress(playlist: index, track: 0)
         }
     }
 }
@@ -105,6 +147,14 @@ final class HubModel {
     }
     private(set) var collection: LibraryCollection?
     private(set) var libraryRows: [LibraryRow] = []
+    var libraryQuery = "" {
+        didSet {
+            guard libraryQuery != oldValue else { return }
+            keyboardSelection = nil
+            if searchingLibrary, libraryError == nil { loadMoreTracks() }
+        }
+    }
+    var librarySearchFocusRequest = false
     private(set) var libraryLoading = false
     private(set) var libraryError: String?
     private(set) var libraryNeedsAuthorization = false
@@ -113,6 +163,7 @@ final class HubModel {
     @ObservationIgnored private var libraryTask: Task<Void, Never>?
     @ObservationIgnored private var libraryRevision = 0
     var keyboardSelection: Int?
+    var scrub: (target: SeekTarget?, position: Double)?
     var visible = false {
         didSet { if visible != oldValue { updateRefresh() } }
     }
@@ -140,6 +191,17 @@ final class HubModel {
         return libraryRows.first { $0.uri == uri }?.id
     }
 
+    private var librarySearchTerm: String { libraryQuery.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var searchingLibrary: Bool { !librarySearchTerm.isEmpty }
+
+    var visibleLibraryRows: [LibraryRow] {
+        let term = librarySearchTerm
+        guard !term.isEmpty else { return libraryRows }
+        return libraryRows.filter { row in
+            return row.title.localizedCaseInsensitiveContains(term) || row.artist.localizedCaseInsensitiveContains(term)
+        }
+    }
+
     func browse(_ collection: LibraryCollection) {
         closeCollection()
         self.collection = collection
@@ -154,6 +216,7 @@ final class HubModel {
         libraryNeedsAuthorization = false
         nextLibraryOffset = nil
         collection = nil
+        libraryQuery = ""
         libraryRows = []
         selectedLibraryPosition = nil
         keyboardSelection = nil
@@ -188,11 +251,12 @@ final class HubModel {
                 libraryNeedsAuthorization = (error as? LibraryFailure)?.needsAuthorization == true
             }
             if libraryRevision == revision { libraryLoading = false }
+            if searchingLibrary, libraryError == nil { loadMoreTracks() }
         }
     }
 
-    func playLibraryTrack(at index: Int) {
-        guard canControl, let collection, libraryRows.indices.contains(index),
+    func playLibraryTrack(at position: Int) {
+        guard canControl, let collection, let index = libraryRows.firstIndex(where: { $0.id == position }),
               let uri = libraryRows[index].uri else { return }
         selectedLibraryPosition = libraryRows[index].id
         switch collection {
@@ -315,6 +379,10 @@ final class HubModel {
 
     func send(_ command: PlaybackCommand) {
         guard canControl else { return }
+        if case .seek(let position, let target) = command {
+            guard position.isFinite, playback.timeline?.target == target else { return }
+        }
+        let previous = playback
         revision += 1
         command.apply(to: &playback)
         // Replace unsent slider updates while preserving command order.
@@ -326,26 +394,28 @@ final class HubModel {
         guard drain == nil else { return }
         let client = client
         drain = Task {
+            var confirmed = previous
             while let next = pending.first, !Task.isCancelled {
-                let optimistic = playback
                 do {
                     var observed = try await client.perform(next)
                     guard !Task.isCancelled else { return }
+                    confirmed = observed
                     pending.removeFirst()
                     for command in pending { command.apply(to: &observed) }
                     playback = observed
                     status = nil
                 } catch {
                     guard !Task.isCancelled else { return }
-                    pending.removeAll()
+                    if case .seek = next { pending.removeFirst() } else { pending.removeAll() }
                     do {
                         var observed: PlaybackState
                         if let embedded = self.embedded {
                             observed = try await embedded.read()
                         } else {
-                            observed = connected ? try await spotify.read() : optimistic
+                            observed = connected ? try await spotify.read() : confirmed
                         }
                         guard !Task.isCancelled else { return }
+                        confirmed = observed
                         for command in pending { command.apply(to: &observed) }
                         playback = observed
                     } catch {
@@ -364,6 +434,15 @@ final class HubModel {
     private func updateRefresh() {
         refresh?.cancel()
         refresh = nil
+        if visible, expanded, let embedded, drain == nil, canControl {
+            let revision = revision
+            refresh = Task {
+                guard let observed = try? await embedded.read(), !Task.isCancelled,
+                      self.revision == revision, drain == nil else { return }
+                playback = observed
+            }
+            return
+        }
         guard visible, connected, !standalone, !denied else { return }
         refresh = Task { [weak self] in
             while !Task.isCancelled {

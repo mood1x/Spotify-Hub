@@ -435,28 +435,60 @@ final class HubPanel: NSObject {
     }
 
     private func handlePlayerKey(_ event: NSEvent) -> Bool {
+        if model.expanded, model.picker,
+           event.modifierFlags.intersection([.command, .control, .option]) == .option,
+           !(panel.firstResponder is NSTextView), [123, 124].contains(event.keyCode),
+           let timeline = model.playback.timeline, let target = timeline.target {
+            let delta = event.keyCode == 123 ? -5.0 : 5.0
+            model.send(.seek(min(timeline.duration, max(0, model.playback.position + delta)), target))
+            return true
+        }
+        if model.expanded, model.picker, model.collection != nil,
+           event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+           event.charactersIgnoringModifiers == "f" {
+            model.librarySearchFocusRequest.toggle()
+            return true
+        }
         guard model.expanded, event.modifierFlags.intersection([.command, .control, .option]).isEmpty else {
             return false
         }
         if model.picker, model.collection != nil {
-            let count = model.libraryRows.count
+            let editingSearch = panel.firstResponder is NSTextView
+            if editingSearch, ![36, 76, 125, 126].contains(event.keyCode) { return false }
             switch event.keyCode {
             case 51: model.closeCollection()
             case 15: model.refreshCollection() // R
             case 36, 49, 76:
-                if let selected = model.keyboardSelection { model.playLibraryTrack(at: selected) }
+                if let selected = model.keyboardSelection {
+                    model.playLibraryTrack(at: selected)
+                }
             case 48, 123, 124, 125, 126:
-                guard count > 0 else { return true }
+                let positions = model.visibleLibraryRows.compactMap { $0.uri == nil ? nil : $0.id }
+                guard !positions.isEmpty else { return true }
                 let back = event.modifierFlags.contains(.shift) || event.keyCode == 123 || event.keyCode == 126
-                let index = min(count - 1, max(0, (model.keyboardSelection ?? (back ? count : -1)) + (back ? -1 : 1)))
-                model.keyboardSelection = index
-                if index >= count - 5, model.libraryError == nil { model.loadMoreTracks() }
+                let current = model.keyboardSelection.flatMap { positions.firstIndex(of: $0) }
+                let index = min(positions.count - 1, max(0, (current ?? (back ? positions.count : -1)) + (back ? -1 : 1)))
+                let position = positions[index]
+                model.keyboardSelection = position
+                if !model.searchingLibrary, let prefetchPosition = model.libraryRows.suffix(5).first?.id,
+                   position >= prefetchPosition, model.libraryError == nil {
+                    model.loadMoreTracks()
+                }
             default: return false
             }
             return true
         }
-        let volumeIndex = model.playerCommands.count
+        let progressIndex = model.playerCommands.count
+        let volumeIndex = progressIndex + 1
         let count = model.picker ? model.playlistCount + 2 : volumeIndex + 1
+        if !model.picker, model.keyboardSelection == progressIndex,
+           [123, 124].contains(event.keyCode) {
+            if let timeline = model.playback.timeline, let target = timeline.target {
+                let delta = event.keyCode == 123 ? -5.0 : 5.0
+                model.send(.seek(min(timeline.duration, max(0, model.playback.position + delta)), target))
+            }
+            return true
+        }
         if !model.picker, model.keyboardSelection == volumeIndex {
             switch event.keyCode {
             case 123, 125:
@@ -492,7 +524,7 @@ final class HubPanel: NSObject {
                 } else {
                     togglePicker()
                 }
-            } else if selected == volumeIndex {
+            } else if selected == volumeIndex || selected == progressIndex {
                 return true
             } else if let command = model.playerCommands[selected] {
                 model.send(command)

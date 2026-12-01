@@ -44,6 +44,21 @@ actor SpotifyClient: PlaybackClient {
         try Task.checkCancellation()
         let target = try target()
         switch command {
+        case .seek(let position, let expected):
+            let before = try read(target)
+            guard before.timeline?.target == expected, let duration = before.timeline?.duration else { return before }
+            let seconds = min(position, max(0, duration - 0.001))
+            try send("core", "setd", to: target, parameters: [
+                ("----", try specifier("pPos")),
+                ("data", NSAppleEventDescriptor(double: seconds))
+            ])
+            let deadline = ContinuousClock.now + .seconds(2)
+            repeat {
+                try await Task.sleep(for: .milliseconds(100))
+                let observed = try read(target)
+                if observed.timeline?.target != expected || abs(observed.position - seconds) < 2 { return observed }
+            } while ContinuousClock.now < deadline
+            throw SpotifyError.playbackUnconfirmed
         case .previous: try send("spfy", "Prev", to: target)
         case .next: try send("spfy", "Next", to: target)
         case .setPlaying(let playing):
@@ -98,19 +113,26 @@ actor SpotifyClient: PlaybackClient {
         let playing = try confirmedPlaying ?? isPlaying(target)
         let object = try specifier("pTrk")
         let track: Track?
+        var progress: PlaybackProgress?
         do {
             let title = try property("pnam", of: object, target: target).stringValue
             let artist = try property("pArt", of: object, target: target).stringValue ?? ""
             let url = (try? property("aUrl", of: object, target: target).stringValue)
                 .flatMap(URL.init(string:))
+            let uri = try? property("ID  ", of: object, target: target).stringValue
             track = title.flatMap {
-                $0.isEmpty ? nil : Track(title: $0, artist: artist, color: "teal", artwork: url)
+                $0.isEmpty ? nil : Track(title: $0, artist: artist, color: "teal", artwork: url, uri: uri)
+            }
+            if let duration = try? property("pDur", of: object, target: target).int32Value, duration > 0,
+               let position = try? property("pPos", target: target).doubleValue, position.isFinite {
+                let seekTarget = uri.flatMap { $0.isEmpty ? nil : SeekTarget(device: target.description, track: $0) }
+                progress = PlaybackProgress(position: position, duration: Double(duration) / 1_000, target: seekTarget)
             }
         } catch SpotifyError.event(let code) where [-1728, -1700, -1701].contains(code) {
             track = nil
         }
         return PlaybackState(playing: playing, volume: volume, lastAudibleVolume: lastAudibleVolume,
-                             liveTrack: track, live: true)
+                             liveTrack: track, live: true, progress: progress)
     }
 
     private func setVolume(_ volume: Int, target: NSAppleEventDescriptor) throws {

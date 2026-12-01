@@ -1,4 +1,5 @@
 import AppKit
+import OSLog
 import WebKit
 
 @MainActor
@@ -7,6 +8,8 @@ final class EmbeddedSpotify: NSObject, PlaybackClient, WKNavigationDelegate, WKS
     private var web: WKWebView?
     private var window: NSPanel?
     private var tokens: SpotifyTokens?
+    private var libraryRetryAfter: Date?
+    private let libraryLog = Logger(subsystem: "local.spotifyhub.prototype", category: "Library")
     private var authorization: SpotifyAuthorizationRequest?
     private var authorizationExpiry: Task<Void, Never>?
     private var clientID: String?
@@ -244,20 +247,29 @@ final class EmbeddedSpotify: NSObject, PlaybackClient, WKNavigationDelegate, WKS
     }
 
     private func snapshot() async throws -> (state: PlaybackState, context: String) {
-        guard device != nil else { throw StandaloneFailure.message("The embedded Spotify Connect device is offline.") }
+        guard let device else { throw StandaloneFailure.message("The embedded Spotify Connect device is offline.") }
         guard let snapshot = try await evaluate("return await window.hubSnapshot()") as? [String: Any],
               let playing = snapshot["playing"] as? Bool,
               let level = snapshot["volume"] as? Double, level.isFinite else {
             throw StandaloneFailure.message("Spotify returned an invalid playback state.")
         }
+        guard self.device == device else { throw CancellationError() }
         let volume = Int((min(1, max(0, level)) * 100).rounded())
         if volume > 0 { lastAudibleVolume = volume }
         let title = snapshot["title"] as? String ?? ""
         let track = title.isEmpty ? nil : Track(title: title, artist: snapshot["artist"] as? String ?? "",
                                                color: "teal", artwork: (snapshot["artwork"] as? String).flatMap(URL.init(string:)),
                                                uri: snapshot["uri"] as? String)
+        var progress: PlaybackProgress?
+        if let position = snapshot["position"] as? Double, position.isFinite,
+           let duration = snapshot["duration"] as? Double, duration.isFinite, duration > 0 {
+            let target = track?.uri.flatMap { uri in
+                uri.isEmpty || snapshot["canSeek"] as? Bool != true ? nil : SeekTarget(device: device, track: uri)
+            }
+            progress = PlaybackProgress(position: position / 1_000, duration: duration / 1_000, target: target)
+        }
         return (PlaybackState(playing: playing, volume: volume, lastAudibleVolume: lastAudibleVolume,
-                              liveTrack: track, live: true), snapshot["context"] as? String ?? "")
+                              liveTrack: track, live: true, progress: progress), snapshot["context"] as? String ?? "")
     }
 
     func perform(_ command: PlaybackCommand) async throws -> PlaybackState {
@@ -268,6 +280,21 @@ final class EmbeddedSpotify: NSObject, PlaybackClient, WKNavigationDelegate, WKS
         var expectedTrack: String?
         var startFailure: StandaloneFailure?
         switch command {
+        case .seek(let position, let target):
+            guard target.device == device else { return try await read() }
+            let performed = try await evaluate("return await window.hubAction('seek', value, track)",
+                                              ["value": position * 1_000, "track": target.track]) as? Bool
+            guard performed == true else { return try await read() }
+            let deadline = ContinuousClock.now + .seconds(2)
+            repeat {
+                try Task.checkCancellation()
+                let observed = try await read()
+                guard observed.timeline?.target == target else { return observed }
+                let expected = min(position, max(0, (observed.timeline?.duration ?? position) - 0.001))
+                if abs(observed.position - expected) < 2 { return observed }
+                try await Task.sleep(for: .milliseconds(100))
+            } while ContinuousClock.now < deadline
+            throw StandaloneFailure.message("Spotify did not confirm the seek.")
         case .setPlaying(let play):
             if play {
                 try? await action("activate")
@@ -328,20 +355,28 @@ final class EmbeddedSpotify: NSObject, PlaybackClient, WKNavigationDelegate, WKS
         guard let tokens else { throw LibraryFailure.expired }
         var parts = URLComponents(string: "https://api.spotify.com")!
         parts.path = collection.path
-        parts.queryItems = [.init(name: "limit", value: "20"), .init(name: "offset", value: String(offset))]
-        var request = URLRequest(url: parts.url!, timeoutInterval: 15)
+        let pageLimit = 50
+        parts.queryItems = [.init(name: "limit", value: String(pageLimit)), .init(name: "offset", value: String(offset))]
+        var request = URLRequest(url: parts.url!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         var token: String
         do { token = try await tokens.accessToken() }
         catch is CancellationError { throw CancellationError() }
         catch { throw LibraryFailure.expired }
-        for attempt in 0...1 {
+        var refreshedToken = false
+        var gatewayRetries = 0
+        while true {
             try Task.checkCancellation()
+            if let libraryRetryAfter {
+                let remaining = libraryRetryAfter.timeIntervalSinceNow
+                if remaining > 0 { throw LibraryFailure.limited(Int(remaining.rounded(.up))) }
+            }
             request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let response = response as? HTTPURLResponse else { throw LibraryFailure.http(0) }
             switch response.statusCode {
             case 200: return try LibraryPage.decode(data, offset: offset)
-            case 401 where attempt == 0:
+            case 401 where !refreshedToken:
+                refreshedToken = true
                 do { token = try await tokens.accessToken(rejecting: token) }
                 catch is CancellationError { throw CancellationError() }
                 catch { throw LibraryFailure.expired }
@@ -355,11 +390,28 @@ final class EmbeddedSpotify: NSObject, PlaybackClient, WKNavigationDelegate, WKS
                 if case .pin = collection { throw LibraryFailure.unavailablePlaylist }
                 throw LibraryFailure.http(404)
             case 429:
-                throw LibraryFailure.limited(response.value(forHTTPHeaderField: "Retry-After").flatMap(Int.init))
+                let seconds = response.value(forHTTPHeaderField: "Retry-After").flatMap(Int.init)
+                libraryRetryAfter = Date().addingTimeInterval(Double(max(1, min(seconds ?? 30, Int.max / 2))))
+                throw LibraryFailure.limited(seconds)
+            case 502, 503, 504:
+                let retryAfter = response.value(forHTTPHeaderField: "Retry-After").flatMap(Int.init)
+                let server = response.value(forHTTPHeaderField: "Server") ?? "unknown"
+                let proxy = response.value(forHTTPHeaderField: "Via") ?? "none"
+                libraryLog.warning("HTTP \(response.statusCode) for library offset \(offset) on attempt \(gatewayRetries + 1); server=\(server, privacy: .public), via=\(proxy, privacy: .public)")
+                guard gatewayRetries < 3, (retryAfter ?? 0) <= 15 else {
+                    throw LibraryFailure.gateway(response.statusCode)
+                }
+                let delay = max(retryAfter ?? 0, 1 << gatewayRetries)
+                gatewayRetries += 1
+                if gatewayRetries == 3 {
+                    // Retry the same offset with a smaller response, without skipping tracks.
+                    parts.queryItems?[0].value = "20"
+                    request.url = parts.url
+                }
+                try await Task.sleep(for: .seconds(delay))
             default: throw LibraryFailure.http(response.statusCode)
             }
         }
-        throw LibraryFailure.expired
     }
 
     private func startPlayback(_ body: PlaybackStart?, device: String) async throws -> StandaloneFailure? {
