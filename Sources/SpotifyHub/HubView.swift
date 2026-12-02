@@ -16,21 +16,25 @@ struct HubView: View {
         let presentation = model.presentation
         let outline = RoundedRectangle(cornerRadius: presentation.radius)
         let artworkRequest = model.artworkRequest
+        let tint = model.canControl && model.playback.current != nil ? model.artworkTint : nil
         GlassEffectContainer {
             ZStack {
-                if model.visible, model.confirmedPlayingTrack, presentation.playerOpacity > 0,
-                   let tint = model.artworkTint {
-                    ExpandedPlaybackTint(tint: tint, active: model.expanded)
+                if model.visible, presentation.playerOpacity > 0, let tint {
+                    ExpandedPlaybackTint(tint: tint, clock: model.effectClock,
+                                         active: model.expanded && model.confirmedPlayingTrack)
                         .opacity(presentation.playerOpacity)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
+                GlassRim(outline: outline, expansion: presentation.progress)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 if presentation.glyphOpacity > 0 {
                     Button(action: open) {
                         RestingGlyph(
                             playing: model.confirmedPlayingTrack,
                             active: model.visible && !model.expanded && presentation.progress < 0.03,
-                            tint: model.artworkTint
+                            tint: tint, clock: model.effectClock
                         )
                     }
                     .buttonStyle(.plain)
@@ -61,14 +65,25 @@ struct HubView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 if model.picker {
-                    if model.collection == nil {
-                        button("xmark", "Close library", index: model.playlistCount + 1, action: togglePicker)
-                    } else {
-                        button("chevron.backward", "Back to library", index: -1) {
+                    let browsingTracks = model.collection != nil
+                    let label = browsingTracks ? "Back to library" : "Close library"
+                    Button {
+                        if browsingTracks {
                             searchFocused = false
                             model.closeCollection()
+                        } else {
+                            togglePicker()
                         }
+                    } label: {
+                        Image(systemName: browsingTracks ? "chevron.backward" : "xmark")
+                            .font(.system(size: 15, weight: .semibold))
+                            .frame(width: 60, height: 38)
                     }
+                    .buttonStyle(LibraryNavigationButtonStyle())
+                    .focusEffectDisabled()
+                    .overlay { keyboardOutline(browsingTracks ? -1 : model.playlistCount + 1) }
+                    .accessibilityLabel(label)
+                    .help(label)
                 }
                 Text(model.picker ? (model.collection?.title ?? "Library") : "Spotify Hub")
                     .lineLimit(1)
@@ -452,12 +467,54 @@ struct HubView: View {
     }
 }
 
+private struct LibraryNavigationButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(Color.primary.opacity(configuration.isPressed ? 0.20 : 0.12),
+                        in: .rect(cornerRadius: 6))
+            .contentShape(.rect(cornerRadius: 6))
+    }
+}
+
+private struct GlassRim: View {
+    let outline: RoundedRectangle
+    let expansion: CGFloat
+
+    var body: some View {
+        let width = 1.7 + 1.9 * expansion
+        ZStack {
+            // Build up the shadow toward the outer edge while leaving the backdrop visible.
+            outline.strokeBorder(.black.opacity(0.045), lineWidth: width)
+            outline.strokeBorder(.black.opacity(0.07), lineWidth: width * 0.72)
+            outline.strokeBorder(
+                LinearGradient(
+                    colors: [.black.opacity(0.03), .black.opacity(0.20)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                lineWidth: width * 0.42
+            )
+        }
+        .mask {
+            LinearGradient(
+                stops: [
+                    .init(color: .black.opacity(1 - expansion), location: 0.50),
+                    .init(color: .black, location: 0.74)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        }
+    }
+}
+
 private struct RestingGlyph: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let playing: Bool
     let active: Bool
     let tint: ArtworkTint?
+    let clock: PlaybackEffectClock
 
     var body: some View {
         let lit = playing && active
@@ -465,8 +522,9 @@ private struct RestingGlyph: View {
             let time = tick.date.timeIntervalSinceReferenceDate
             let pulseTime = lit && !reduceMotion ? time : nil
             ZStack {
-                if lit, let tint {
-                    PlaybackTint(tint: tint, time: pulseTime)
+                if active, let tint {
+                    PlaybackTint(tint: tint, time: reduceMotion ? nil : clock.phase(at: time),
+                                 wallTime: clock.wallTime(at: time))
                         .clipShape(Circle())
                 }
                 WaveMark(pulseTime: pulseTime)
@@ -483,13 +541,15 @@ private struct ExpandedPlaybackTint: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let tint: ArtworkTint
+    let clock: PlaybackEffectClock
     let active: Bool
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 24, paused: !active || reduceMotion)) { tick in
             GeometryReader { geometry in
-                PlaybackTint(tint: tint, time: reduceMotion ? nil : tick.date.timeIntervalSinceReferenceDate,
-                             expanded: true)
+                let time = tick.date.timeIntervalSinceReferenceDate
+                PlaybackTint(tint: tint, time: reduceMotion ? nil : clock.phase(at: time),
+                             wallTime: clock.wallTime(at: time), expanded: true)
                     .frame(width: 116, height: 116)
                     .scaleEffect(x: geometry.size.width / 116, y: geometry.size.height / 116)
                     .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
@@ -503,6 +563,7 @@ private struct PlaybackTint: View {
 
     let tint: ArtworkTint
     let time: TimeInterval?
+    let wallTime: TimeInterval
     var expanded = false
 
     var body: some View {
@@ -510,7 +571,7 @@ private struct PlaybackTint: View {
             let pulsesPerFade: Int64 = 4
             let interval = glyphPulseInterval * Double(pulsesPerFade)
             let firstBeat = Int64(floor(tint.startedAt / interval)) * pulsesPerFade
-            let phaseTime = max(0, (tint.fadeOutAt ?? time) - tint.startedAt) + glyphPulseStart(firstBeat)
+            let phaseTime = max(0, (tint.fadeOutPhase ?? time) - tint.startedAt) + glyphPulseStart(firstBeat)
             let boundary = Int64(floor(phaseTime / interval)) * pulsesPerFade
             let beat = phaseTime < glyphPulseStart(boundary) ? boundary - pulsesPerFade : boundary
             let start = glyphPulseStart(beat)
@@ -538,7 +599,7 @@ private struct PlaybackTint: View {
         let secondColor = tint.palette.second.color
         let tail: Double
         if let fadeOutAt = tint.fadeOutAt {
-            let remaining = min(1, max(0, ((tint.finishesAt ?? fadeOutAt) - (time ?? fadeOutAt)) / ArtworkTint.fadeOutDuration))
+            let remaining = min(1, max(0, ((tint.finishesAt ?? fadeOutAt) - wallTime) / ArtworkTint.fadeOutDuration))
             tail = time == nil ? 0 : (1 - cos(Double.pi * remaining)) / 2
         } else {
             tail = 1

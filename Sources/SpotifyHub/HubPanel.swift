@@ -43,6 +43,7 @@ final class HubPanel: NSObject {
     private var animation: Timer?
     private var lastTick: TimeInterval = 0
     private let measureAnimation = CommandLine.arguments.contains("--measure-animation")
+    private let topEdgeMask = CAGradientLayer()
     private let animationLog = Logger(subsystem: "local.spotifyhub.prototype", category: "Animation")
     private var animationStart: TimeInterval = 0
     private var maximumFrameInterval: TimeInterval = 0
@@ -290,13 +291,29 @@ final class HubPanel: NSObject {
         let (frame, presentation) = HubPresentation.layout(progress: position, libraryProgress: libraryPosition,
                                                            anchor: anchor, visible: visible)
         if model.presentation != presentation { model.presentation = presentation }
-        if let layer = pointer.layer, layer.cornerRadius != presentation.radius {
+        if let layer = pointer.layer {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             layer.cornerRadius = presentation.radius
+            if panel.frame != frame { panel.setFrame(frame, display: true) }
+            if presentation.playerOpacity > 0 {
+                // Mask the composited glass edge, including the system's navigation glint.
+                let top = CGColor(gray: 0, alpha: 1 - presentation.playerOpacity)
+                topEdgeMask.frame = pointer.bounds
+                let topY: CGFloat = pointer.isFlipped ? 0 : 1
+                topEdgeMask.startPoint = CGPoint(x: 0.5, y: topY)
+                topEdgeMask.endPoint = CGPoint(x: 0.5, y: 1 - topY)
+                topEdgeMask.colors = [top, top, CGColor(gray: 0, alpha: 1)]
+                let height = max(5, pointer.bounds.height)
+                topEdgeMask.locations = [0, NSNumber(value: 2 / height), NSNumber(value: 5 / height)]
+                if layer.mask !== topEdgeMask { layer.mask = topEdgeMask }
+            } else if layer.mask === topEdgeMask {
+                layer.mask = nil
+            }
             CATransaction.commit()
+        } else if panel.frame != frame {
+            panel.setFrame(frame, display: true)
         }
-        if panel.frame != frame { panel.setFrame(frame, display: true) }
         syncPointer()
     }
 

@@ -33,8 +33,26 @@ struct ArtworkTint {
     let palette: ArtworkPalette
     let startedAt: TimeInterval
     var fadeOutAt: TimeInterval?
+    var fadeOutPhase: TimeInterval?
 
     var finishesAt: TimeInterval? { fadeOutAt.map { $0 + Self.fadeOutDuration } }
+}
+
+struct PlaybackEffectClock {
+    private var pausedAt: TimeInterval?
+    private var pausedDuration: TimeInterval = 0
+
+    func wallTime(at time: TimeInterval) -> TimeInterval { pausedAt ?? time }
+    func phase(at time: TimeInterval) -> TimeInterval { wallTime(at: time) - pausedDuration }
+
+    mutating func setPlaying(_ playing: Bool, at time: TimeInterval) {
+        if playing, let pausedAt {
+            pausedDuration += time - pausedAt
+            self.pausedAt = nil
+        } else if !playing, pausedAt == nil {
+            pausedAt = time
+        }
+    }
 }
 
 struct SeekTarget: Equatable, Sendable {
@@ -187,7 +205,14 @@ final class HubModel {
         [nil, .previous, .setPlaying(!playback.playing), .next, .toggleMute]
     }
     private(set) var playback = PlaybackState()
-    private(set) var confirmedPlayingTrack = true
+    private(set) var confirmedPlayingTrack = true {
+        didSet {
+            if oldValue != confirmedPlayingTrack {
+                effectClock.setPlaying(confirmedPlayingTrack, at: Date.timeIntervalSinceReferenceDate)
+            }
+        }
+    }
+    private(set) var effectClock = PlaybackEffectClock()
     private(set) var connected = false
     private(set) var standalone = false
     private(set) var canControl = true
@@ -315,7 +340,11 @@ final class HubModel {
             artworkTint = nil
             return
         }
-        if artworkTint?.fadeOutAt == nil { artworkTint?.fadeOutAt = Date.timeIntervalSinceReferenceDate }
+        if artworkTint?.fadeOutAt == nil {
+            let now = Date.timeIntervalSinceReferenceDate
+            artworkTint?.fadeOutAt = now
+            artworkTint?.fadeOutPhase = effectClock.phase(at: now)
+        }
         let finishesAt = artworkTint?.finishesAt
 
         var palette: ArtworkPalette?
@@ -330,7 +359,7 @@ final class HubModel {
         let remaining = max(0, (finishesAt ?? now) - now)
         try? await Task.sleep(for: .seconds(remaining + (palette == nil ? 0 : 0.22)))
         guard !Task.isCancelled, request == artworkRequest else { return }
-        artworkTint = palette.map { ArtworkTint(palette: $0, startedAt: Date.timeIntervalSinceReferenceDate) }
+        artworkTint = palette.map { ArtworkTint(palette: $0, startedAt: effectClock.phase(at: Date.timeIntervalSinceReferenceDate)) }
     }
 
     func setPin(_ pin: PinnedPlaylist?, replacing id: String?) {
