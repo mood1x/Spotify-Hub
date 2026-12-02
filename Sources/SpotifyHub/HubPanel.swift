@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import OSLog
+import QuartzCore
 
 private final class FloatingPanel: NSPanel {
     override var canBecomeKey: Bool { true }
@@ -71,6 +72,9 @@ final class HubPanel: NSObject {
         panel.collectionBehavior = [.canJoinAllSpaces, .ignoresCycle]
         panel.isReleasedWhenClosed = false
         panel.title = "Spotify Hub"
+        pointer.wantsLayer = true
+        pointer.layer?.cornerCurve = .continuous
+        pointer.layer?.masksToBounds = true
 
         let hosted = NSHostingView(rootView: HubView(
             model: model, open: { [weak self] in self?.openForKeyboard() },
@@ -286,6 +290,12 @@ final class HubPanel: NSObject {
         let (frame, presentation) = HubPresentation.layout(progress: position, libraryProgress: libraryPosition,
                                                            anchor: anchor, visible: visible)
         if model.presentation != presentation { model.presentation = presentation }
+        if let layer = pointer.layer, layer.cornerRadius != presentation.radius {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.cornerRadius = presentation.radius
+            CATransaction.commit()
+        }
         if panel.frame != frame { panel.setFrame(frame, display: true) }
         syncPointer()
     }

@@ -14,15 +14,24 @@ struct HubView: View {
 
     var body: some View {
         let presentation = model.presentation
+        let outline = RoundedRectangle(cornerRadius: presentation.radius)
+        let artworkRequest = model.artworkRequest
         GlassEffectContainer {
             ZStack {
+                if model.visible, model.confirmedPlayingTrack, presentation.playerOpacity > 0,
+                   let tint = model.artworkTint {
+                    ExpandedPlaybackTint(tint: tint, active: model.expanded)
+                        .opacity(presentation.playerOpacity)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
                 if presentation.glyphOpacity > 0 {
                     Button(action: open) {
-                        WaveMark()
-                            .stroke(.primary, style: StrokeStyle(lineWidth: 2.4, lineCap: .round))
-                            .frame(width: 23, height: 22)
-                            .frame(width: 48, height: 48)
-                            .contentShape(Circle())
+                        RestingGlyph(
+                            playing: model.confirmedPlayingTrack,
+                            active: model.visible && !model.expanded && presentation.progress < 0.03,
+                            tint: model.artworkTint
+                        )
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Open Spotify Hub")
@@ -42,9 +51,10 @@ struct HubView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .clipped()
-            .glassEffect(.regular, in: .rect(cornerRadius: presentation.radius))
+            .glassEffect(.regular, in: outline)
+            .clipShape(outline)
         }
+        .task(id: artworkRequest) { await model.loadArtwork(artworkRequest) }
     }
 
     private var player: some View {
@@ -54,7 +64,10 @@ struct HubView: View {
                     if model.collection == nil {
                         button("xmark", "Close library", index: model.playlistCount + 1, action: togglePicker)
                     } else {
-                        button("chevron.backward", "Back to library", index: -1) { model.closeCollection() }
+                        button("chevron.backward", "Back to library", index: -1) {
+                            searchFocused = false
+                            model.closeCollection()
+                        }
                     }
                 }
                 Text(model.picker ? (model.collection?.title ?? "Library") : "Spotify Hub")
@@ -79,9 +92,6 @@ struct HubView: View {
                     TrackArtwork(track: track, image: model.artworkImage)
                         .frame(width: 56, height: 56)
                         .accessibilityHidden(true)
-                        .task(id: track?.artwork) {
-                            await model.loadArtwork(track?.artwork)
-                        }
                     VStack(alignment: .leading, spacing: 4) {
                         Text(track?.title ?? "No track playing").font(.headline).lineLimit(1)
                         Text(model.status ?? track?.artist ?? "Start a track in Spotify.")
@@ -442,17 +452,175 @@ struct HubView: View {
     }
 }
 
+private struct RestingGlyph: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    let playing: Bool
+    let active: Bool
+    let tint: ArtworkTint?
+
+    var body: some View {
+        let lit = playing && active
+        TimelineView(.animation(minimumInterval: 1.0 / 24, paused: !lit || reduceMotion)) { tick in
+            let time = tick.date.timeIntervalSinceReferenceDate
+            let pulseTime = lit && !reduceMotion ? time : nil
+            ZStack {
+                if lit, let tint {
+                    PlaybackTint(tint: tint, time: pulseTime)
+                        .clipShape(Circle())
+                }
+                WaveMark(pulseTime: pulseTime)
+                    .stroke(Color.primary, style: StrokeStyle(lineWidth: 2.4, lineCap: .round))
+                    .frame(width: 23, height: 22)
+            }
+            .frame(width: 48, height: 48)
+        }
+        .contentShape(Circle())
+    }
+}
+
+private struct ExpandedPlaybackTint: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    let tint: ArtworkTint
+    let active: Bool
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 24, paused: !active || reduceMotion)) { tick in
+            GeometryReader { geometry in
+                PlaybackTint(tint: tint, time: reduceMotion ? nil : tick.date.timeIntervalSinceReferenceDate,
+                             expanded: true)
+                    .frame(width: 116, height: 116)
+                    .scaleEffect(x: geometry.size.width / 116, y: geometry.size.height / 116)
+                    .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
+            }
+        }
+    }
+}
+
+private struct PlaybackTint: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    let tint: ArtworkTint
+    let time: TimeInterval?
+    var expanded = false
+
+    var body: some View {
+        if let time {
+            let pulsesPerFade: Int64 = 4
+            let interval = glyphPulseInterval * Double(pulsesPerFade)
+            let firstBeat = Int64(floor(tint.startedAt / interval)) * pulsesPerFade
+            let phaseTime = max(0, (tint.fadeOutAt ?? time) - tint.startedAt) + glyphPulseStart(firstBeat)
+            let boundary = Int64(floor(phaseTime / interval)) * pulsesPerFade
+            let beat = phaseTime < glyphPulseStart(boundary) ? boundary - pulsesPerFade : boundary
+            let start = glyphPulseStart(beat)
+            let end = glyphPulseStart(beat + pulsesPerFade)
+            let progress = (phaseTime - start) / (end - start)
+            if expanded {
+                let incoming = (1 - cos(Double.pi * progress)) / 2
+                ZStack {
+                    if beat != firstBeat {
+                        gradient(at: center(for: beat - pulsesPerFade), opacity: 1 - incoming)
+                    }
+                    gradient(at: center(for: beat), opacity: incoming)
+                }
+            } else {
+                let opacity = (1 - cos(2 * Double.pi * progress)) / 2
+                gradient(at: center(for: beat), opacity: opacity)
+            }
+        } else {
+            gradient(at: UnitPoint(x: 0.71, y: 0.32), opacity: 1)
+        }
+    }
+
+    private func gradient(at center: UnitPoint, opacity: Double) -> RadialGradient {
+        let firstColor = tint.palette.first.color
+        let secondColor = tint.palette.second.color
+        let tail: Double
+        if let fadeOutAt = tint.fadeOutAt {
+            let remaining = min(1, max(0, ((tint.finishesAt ?? fadeOutAt) - (time ?? fadeOutAt)) / ArtworkTint.fadeOutDuration))
+            tail = time == nil ? 0 : (1 - cos(Double.pi * remaining)) / 2
+        } else {
+            tail = 1
+        }
+        let intensity = opacity * tail * (reduceTransparency ? 0.7 : 1) * (expanded ? 0.62 : 0.70)
+        let radius = (28 + 19 * opacity) * (expanded ? 1.35 : 1)
+        return RadialGradient(
+            stops: [
+                .init(color: firstColor.opacity(0.48 * intensity), location: 0),
+                .init(color: secondColor.opacity(0.36 * intensity), location: 0.53),
+                .init(color: secondColor.opacity(0.20 * intensity), location: 0.84),
+                .init(color: .clear, location: 1)
+            ],
+            center: center,
+            startRadius: 1,
+            endRadius: radius
+        )
+    }
+
+    private func center(for beat: Int64) -> UnitPoint {
+        let seed = UInt64(bitPattern: beat) &* 17
+        let horizontal = animationNoise(seed)
+        let vertical = animationNoise(seed &+ 1)
+        if expanded {
+            return UnitPoint(x: 0.08 + 0.84 * horizontal, y: 0.08 + 0.84 * vertical)
+        }
+        let angle = 2 * Double.pi * horizontal
+        let radius = 0.13 + 0.19 * vertical
+        return UnitPoint(x: 0.5 + radius * cos(angle), y: 0.5 + radius * sin(angle))
+    }
+}
+
 struct WaveMark: Shape {
+    var pulseTime: TimeInterval? = nil
+
     func path(in rect: CGRect) -> Path {
         var path = Path()
         for (index, height) in [0.28, 0.66, 0.94, 0.55, 0.32].enumerated() {
             let x = rect.minX + rect.width * (0.1 + CGFloat(index) * 0.2)
-            let half = rect.height * height / 2
+            let scale = pulseTime.map { pulseScale(at: $0, bar: index) } ?? 1
+            let half = rect.height * min(height * scale, 1) / 2
             path.move(to: CGPoint(x: x, y: rect.midY - half))
             path.addLine(to: CGPoint(x: x, y: rect.midY + half))
         }
         return path
     }
+
+    private func pulseScale(at time: TimeInterval, bar: Int) -> Double {
+        let slot = Int64(floor(time / glyphPulseInterval))
+        var pulse = 0.0
+        // Look back one slot so the trailing edge can decay across a slot boundary.
+        for beat in (slot - 1)...slot {
+            let seed = UInt64(bitPattern: beat) &* 13
+            let start = glyphPulseStart(beat)
+            let accent = 0.20 + 0.80 * pow(animationNoise(seed &+ 1), 1.5)
+            let response = animationNoise(seed &+ 2 &+ UInt64(bar))
+            let age = time - start - 0.04 * response
+            let attack = 0.055
+            let release = 0.20 + 0.20 * response
+            guard age > 0, age < attack + release else { continue }
+            let envelope = age < attack
+                ? sin((.pi / 2) * age / attack)
+                : pow(cos((.pi / 2) * (age - attack) / release), 2)
+            pulse += accent * (0.55 + 0.65 * response) * envelope
+        }
+        return 0.32 + pulse
+    }
+
+}
+
+private let glyphPulseInterval = 0.46
+
+private func glyphPulseStart(_ beat: Int64) -> TimeInterval {
+    Double(beat) * glyphPulseInterval + 0.13 * animationNoise(UInt64(bitPattern: beat) &* 13)
+}
+
+private func animationNoise(_ seed: UInt64) -> Double {
+    var value = seed &+ 0x9E3779B97F4A7C15
+    value = (value ^ (value >> 30)) &* 0xBF58476D1CE4E5B9
+    value = (value ^ (value >> 27)) &* 0x94D049BB133111EB
+    value ^= value >> 31
+    return Double(value & 0xFFFF) / Double(0xFFFF)
 }
 
 

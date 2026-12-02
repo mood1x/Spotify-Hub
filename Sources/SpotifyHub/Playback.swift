@@ -22,6 +22,21 @@ struct Track: Sendable {
     }
 }
 
+struct ArtworkRequest: Equatable {
+    let url: URL
+    let trackID: String
+}
+
+struct ArtworkTint {
+    static let fadeOutDuration = 0.45
+
+    let palette: ArtworkPalette
+    let startedAt: TimeInterval
+    var fadeOutAt: TimeInterval?
+
+    var finishesAt: TimeInterval? { fadeOutAt.map { $0 + Self.fadeOutDuration } }
+}
+
 struct SeekTarget: Equatable, Sendable {
     let device: String
     let track: String
@@ -172,12 +187,19 @@ final class HubModel {
         [nil, .previous, .setPlaying(!playback.playing), .next, .toggleMute]
     }
     private(set) var playback = PlaybackState()
+    private(set) var confirmedPlayingTrack = true
     private(set) var connected = false
     private(set) var standalone = false
     private(set) var canControl = true
     private(set) var status: String?
     private(set) var pins: [PinnedPlaylist]
     private(set) var artworkImage: NSImage?
+    private var loadedArtwork: ArtworkRequest?
+    private(set) var artworkTint: ArtworkTint?
+    var artworkRequest: ArtworkRequest? {
+        guard visible, let track = playback.current, let url = track.artwork else { return nil }
+        return ArtworkRequest(url: url, trackID: track.uri ?? "\(track.title)\n\(track.artist)")
+    }
 
     var usesDemoPlaylists: Bool { !connected && pins.isEmpty }
     var playlistCount: Int { usesDemoPlaylists ? MockLibrary.playlists.count : pins.count + (standalone ? 1 : 0) }
@@ -284,11 +306,31 @@ final class HubModel {
         pins = data.flatMap { try? JSONDecoder().decode([PinnedPlaylist].self, from: $0) } ?? []
     }
 
-    func loadArtwork(_ url: URL?) async {
-        artworkImage = nil
-        guard let url, let data = await ArtworkCache.shared.image(at: url),
-              !Task.isCancelled, playback.current?.artwork == url else { return }
-        artworkImage = NSImage(data: data)
+    func loadArtwork(_ request: ArtworkRequest?) async {
+        guard !Task.isCancelled, request == artworkRequest else { return }
+        let sameImage = request.map { $0.url == loadedArtwork?.url } ?? false
+        if !sameImage { artworkImage = nil }
+        loadedArtwork = nil
+        if !visible {
+            artworkTint = nil
+            return
+        }
+        if artworkTint?.fadeOutAt == nil { artworkTint?.fadeOutAt = Date.timeIntervalSinceReferenceDate }
+        let finishesAt = artworkTint?.finishesAt
+
+        var palette: ArtworkPalette?
+        if let request, let artwork = await ArtworkCache.shared.image(at: request.url) {
+            guard !Task.isCancelled, request == artworkRequest else { return }
+            if !sameImage { artworkImage = NSImage(data: artwork.data) }
+            loadedArtwork = request
+            palette = artwork.palette
+        }
+        guard !Task.isCancelled, request == artworkRequest else { return }
+        let now = Date.timeIntervalSinceReferenceDate
+        let remaining = max(0, (finishesAt ?? now) - now)
+        try? await Task.sleep(for: .seconds(remaining + (palette == nil ? 0 : 0.22)))
+        guard !Task.isCancelled, request == artworkRequest else { return }
+        artworkTint = palette.map { ArtworkTint(palette: $0, startedAt: Date.timeIntervalSinceReferenceDate) }
     }
 
     func setPin(_ pin: PinnedPlaylist?, replacing id: String?) {
@@ -316,7 +358,10 @@ final class HubModel {
             guard let self, let player, self.embedded === player else { return }
             self.status = message
             self.canControl = ready
-            if !ready { self.playback.playing = false }
+            if !ready {
+                self.playback.playing = false
+                self.confirmedPlayingTrack = false
+            }
             if ready, self.libraryNeedsAuthorization { self.refreshCollection() }
         }
         player.onChange = { [weak self, weak player] in
@@ -327,7 +372,7 @@ final class HubModel {
                 guard let observed = try? await player.read(),
                       self.embedded === player, self.revision == revision,
                       self.canControl, self.drain == nil else { return }
-                self.playback = observed
+                self.acceptPlayback(observed)
             }
         }
         player.start(clientID: UserDefaults.standard.string(forKey: "spotifyDeveloperClientID"))
@@ -359,6 +404,7 @@ final class HubModel {
         canControl = true
         status = nil
         playback = PlaybackState()
+        confirmedPlayingTrack = true
     }
 
     private func switchClient(to client: any PlaybackClient) {
@@ -371,6 +417,7 @@ final class HubModel {
         refresh?.cancel()
         refresh = nil
         pending.removeAll()
+        confirmedPlayingTrack = false
         revision += 1
         self.client = client
     }
@@ -397,18 +444,17 @@ final class HubModel {
             var confirmed = previous
             while let next = pending.first, !Task.isCancelled {
                 do {
-                    var observed = try await client.perform(next)
+                    let observed = try await client.perform(next)
                     guard !Task.isCancelled else { return }
                     confirmed = observed
                     pending.removeFirst()
-                    for command in pending { command.apply(to: &observed) }
-                    playback = observed
+                    acceptPlayback(observed)
                     status = nil
                 } catch {
                     guard !Task.isCancelled else { return }
                     if case .seek = next { pending.removeFirst() } else { pending.removeAll() }
                     do {
-                        var observed: PlaybackState
+                        let observed: PlaybackState
                         if let embedded = self.embedded {
                             observed = try await embedded.read()
                         } else {
@@ -416,8 +462,7 @@ final class HubModel {
                         }
                         guard !Task.isCancelled else { return }
                         confirmed = observed
-                        for command in pending { command.apply(to: &observed) }
-                        playback = observed
+                        acceptPlayback(observed)
                     } catch {
                         guard !Task.isCancelled else { return }
                         pending.removeAll()
@@ -431,6 +476,13 @@ final class HubModel {
         }
     }
 
+    private func acceptPlayback(_ observed: PlaybackState) {
+        confirmedPlayingTrack = observed.playing && observed.current != nil
+        var display = observed
+        for command in pending { command.apply(to: &display) }
+        playback = display
+    }
+
     private func updateRefresh() {
         refresh?.cancel()
         refresh = nil
@@ -439,7 +491,7 @@ final class HubModel {
             refresh = Task {
                 guard let observed = try? await embedded.read(), !Task.isCancelled,
                       self.revision == revision, drain == nil else { return }
-                playback = observed
+                acceptPlayback(observed)
             }
             return
         }
@@ -464,7 +516,7 @@ final class HubModel {
             }
             let observed = try await spotify.read()
             guard !Task.isCancelled, self.revision == revision, drain == nil else { return }
-            playback = observed
+            acceptPlayback(observed)
             canControl = true
             status = nil
         } catch {
@@ -475,6 +527,7 @@ final class HubModel {
 
     private func handleFailure(_ error: any Error) {
         canControl = false
+        confirmedPlayingTrack = false
         playback = PlaybackState(playing: false, volume: 0, live: true)
         status = (error as? SpotifyError)?.message ?? error.localizedDescription
         if let failure = error as? SpotifyError, case .denied = failure {
