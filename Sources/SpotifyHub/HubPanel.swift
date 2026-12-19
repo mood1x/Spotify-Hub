@@ -354,10 +354,10 @@ final class HubPanel: NSObject {
         suppressHover = false
         hover?.cancel()
         collapse?.cancel()
-        guard model.expanded, !model.picker, !editingVolume, drag == nil else { return }
+        guard model.expanded, !editingVolume, drag == nil else { return }
         collapse = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(200))
-            guard !Task.isCancelled, let self, !self.model.picker,
+            guard !Task.isCancelled, let self,
                   !self.containsPointer() else { return }
             self.setExpanded(false)
         }
@@ -376,9 +376,7 @@ final class HubPanel: NSObject {
         model.picker.toggle()
         animatePresentation()
         if model.keyboardSelection != nil { model.keyboardSelection = 0 }
-        if model.picker {
-            collapse?.cancel()
-        } else if !containsPointer() && !panel.isKeyWindow {
+        if !model.picker && !containsPointer() && !panel.isKeyWindow {
             exited()
         }
     }
